@@ -1,110 +1,152 @@
-﻿function Get-SystemInfo {
 <#
 .SYNOPSIS
-    Collects identity and operating system information for this computer.
+    ShellOps Windows IT Diagnostic Toolkit: main entry point.
 .DESCRIPTION
-    Read-only. Uses CIM queries and reads (never writes) one registry key.
-    Compatible with Windows PowerShell 5.1 and PowerShell 7.
+    Shows a menu. Use the Up/Down arrow keys to move, Enter to choose
+    and Esc to exit. Falls back to a numbered menu in PowerShell ISE.
 .EXAMPLE
-    . .\src\Get-SystemInfo.ps1
-    Get-SystemInfo | Format-List
+    .\src\Invoke-Diagnostics.ps1
 #>
 
+# --- Load modules ---
+. "$PSScriptRoot\Get-SystemInfo.ps1"
 
+# ================= Display helpers =================
 
-    [CmdletBinding()]
-    param()
+function Write-Banner {
+    Write-Host '╔══════════════════════════════╗' -ForegroundColor Cyan
+    Write-Host '║   ShellOps Diagnostic Tool   ║' -ForegroundColor Cyan
+    Write-Host '╚══════════════════════════════╝' -ForegroundColor Cyan
+    Write-Host ''
+}
 
-    # --- Core queries: if these fail, nothing useful can be shown ---
-    try {
-        $os   = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
-        $cs   = Get-CimInstance -ClassName Win32_ComputerSystem  -ErrorAction Stop
-        $bios = Get-CimInstance -ClassName Win32_BIOS            -ErrorAction Stop
-        $cpu  = Get-CimInstance -ClassName Win32_Processor       -ErrorAction Stop | Select-Object -First 1
-    }
-    catch {
-        Write-Warning "Could not read system information: $($_.Exception.Message)"
-        return
-    }
+function Write-SectionHeader {
+    param([string]$Title)
+    Write-Host ("  {0}" -f $Title.ToUpper()) -ForegroundColor Yellow
+    Write-Host ('  ' + ('─' * 40)) -ForegroundColor DarkGray
+}
 
-    
-Write-Host '╔══════════════════════════════╗' -ForegroundColor Cyan
-Write-Host '║   ShellOps Diagnostic Tool   ║' -ForegroundColor Cyan
-Write-Host '╚══════════════════════════════╝' -ForegroundColor Cyan
+function Write-KeyHint {
+    Write-Host ''
+    Write-Host '  ↑ ↓'       -ForegroundColor Cyan     -NoNewline
+    Write-Host ' move    '   -ForegroundColor DarkGray -NoNewline
+    Write-Host 'Enter'       -ForegroundColor Cyan     -NoNewline
+    Write-Host ' select    ' -ForegroundColor DarkGray -NoNewline
+    Write-Host 'Esc'         -ForegroundColor Cyan     -NoNewline
+    Write-Host ' exit'       -ForegroundColor DarkGray
+}
 
+function Show-Menu {
+    param(
+        [string]$Title,
+        [string[]]$Options,
+        [string[]]$Descriptions = @()
+    )
 
- Write-Output '  System Information'
- Write-Output '╚════════════════════╝'
+    Clear-Host
+    Write-Banner
 
-    # --- Date format: same on every PC, whatever the Windows language ---
-    $dateFormat = 'dd MMM yyyy HH:mm'
-    $english    = [cultureinfo]::InvariantCulture
-
-    # --- Current user: name only, without "COMPUTER\" in front ---
-    if ($cs.UserName) { $user = ($cs.UserName -split '\\')[-1] }
-    else              { $user = '{0} (script user)' -f $env:USERNAME }
-
-    # --- Version label (read-only registry access) ---
-    $reg = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
-
-    if ($reg -and $reg.DisplayVersion)  { $versionLabel = $reg.DisplayVersion }   # 20H2 and newer: "22H2"
-    elseif ($reg -and $reg.ReleaseId)   { $versionLabel = $reg.ReleaseId }        # 1507 to 2004: "1909"
-    else                                { $versionLabel = 'Unknown version' }
-
-    # --- Full build number: 19045 + .6466 ---
-    $build = $os.BuildNumber
-    if ($reg -and $null -ne $reg.UBR) { $build = '{0}.{1}' -f $build, $reg.UBR }
-
-    $osName = $os.Caption -replace '^Microsoft\s+', ''     # "Microsoft Windows 10 Pro" -> "Windows 10 Pro"
-
-    # --- Model + family ---
-    if ($cs.SystemFamily) { $model = '{0} ({1})' -f $cs.Model, $cs.SystemFamily }
-    else                  { $model = $cs.Model }
-
-    # --- BIOS version: "R0SET50W (1.34 )" -> "R0SET50W (1.34)" ---
-    $biosVersion = $bios.SMBIOSBIOSVersion -replace '\s+\)', ')'
-
-    # --- Firmware type with readable labels ---
-    $firmware = 'Not available'
-    try {
-        $fw = (Get-ComputerInfo -Property BiosFirmwareType -ErrorAction Stop).BiosFirmwareType
-        switch ([string]$fw) {
-            'Uefi'  { $firmware = 'UEFI' }
-            'Bios'  { $firmware = 'Legacy BIOS' }
-            default { $firmware = 'Unknown' }
+    # --- Fallback: no real console (e.g. PowerShell ISE) -> numbered menu ---
+    if ($Host.Name -eq 'Windows PowerShell ISE Host' -or [Console]::IsInputRedirected) {
+        Write-Host $Title
+        for ($i = 0; $i -lt $Options.Count; $i++) {
+            Write-Host ('  {0}. {1}' -f ($i + 1), $Options[$i])
+        }
+        while ($true) {
+            $answer = Read-Host 'Type a number and press Enter'
+            $number = 0
+            if ([int]::TryParse($answer, [ref]$number) -and $number -ge 1 -and $number -le $Options.Count) {
+                return ($number - 1)
+            }
+            Write-Host "  Please type a number from 1 to $($Options.Count)." -ForegroundColor Red
         }
     }
-    catch { }
 
-    # --- Processor: remove (R) and (TM), then collapse any double spaces ---
-    $cpuName = ($cpu.Name -replace '\(R\)|\(TM\)', '') -replace '\s{2,}', ' '
-    $processor = '{0} [ {1} cores / {2} threads ]' -f $cpuName.Trim(), $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors
+    # --- Header ---
+    $e   = [char]27
+    $now = (Get-Date).ToString('dd MMM yyyy HH:mm', [cultureinfo]::InvariantCulture)
+    Write-Host ('  Computer: {0}    {1}' -f $env:COMPUTERNAME, $now) -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host "  $e[4m$Title$e[0m"          # underlined title
+    Write-KeyHint
+    Write-Host ''
 
-    # --- Domain (keep the name: IT needs it) or plain "Workgroup" ---
-    if ($cs.PartOfDomain) { $network = 'Domain: {0}' -f $cs.Domain }
-    else                  { $network = 'Workgroup' }
+    # --- Arrow-key menu ---
+    $selected = 0
+    $top = [Console]::CursorTop
+    try { [Console]::CursorVisible = $false } catch { }
 
-    # --- Uptime ---
-    $uptime     = (Get-Date) - $os.LastBootUpTime
-    $uptimeText = '{0} days, {1} hours, {2} minutes' -f $uptime.Days, $uptime.Hours, $uptime.Minutes
+    try {
+        while ($true) {
+            [Console]::SetCursorPosition(0, $top)
 
-    [PSCustomObject]@{
-        CurrentUser       = $user
-        ComputerName      = $cs.Name
-        OsInfo            = '{0} {1} [ Build : {2} ]' -f $osName, $versionLabel, $build
-        Architecture      = $os.OSArchitecture
-        Manufacturer      = $cs.Manufacturer
-        Model             = $model
-        BIOSVersion       = $biosVersion
-        BIOSFirmwareType  = $firmware
-        BIOSSerialNumber  = $bios.SerialNumber
-        Processor         = $processor
-        BootupState       = $cs.BootupState
-        DomainOrWorkgroup = $network
-        TimeZone          = (Get-TimeZone).DisplayName
-        Locale            = (Get-Culture).Name
-        LastBoot          = $os.LastBootUpTime.ToString($dateFormat, $english)
-        Uptime            = $uptimeText
-        DateNow           = (Get-Date).ToString($dateFormat, $english)
+            for ($i = 0; $i -lt $Options.Count; $i++) {
+                if ($i -eq $selected) {
+                    $line = ('  * ' + $Options[$i]).PadRight(60)
+                    Write-Host $line -ForegroundColor Green
+                }
+                else {
+                    $color = 'White'
+                    if ($Options[$i] -eq 'Exit') { $color = 'DarkGray' }   # dim Exit
+                    $line = ('    ' + $Options[$i]).PadRight(60)
+                    Write-Host $line -ForegroundColor $color
+                }
+            }
+
+            # --- Description of the highlighted option ---
+            $description = ''
+            if ($selected -lt $Descriptions.Count) { $description = $Descriptions[$selected] }
+            Write-Host ''
+            $line = ('  ' + $description).PadRight(70)
+            Write-Host $line -ForegroundColor Cyan
+
+            $key = [Console]::ReadKey($true)
+            switch ($key.Key) {
+                'UpArrow'   { if ($selected -gt 0) { $selected-- } else { $selected = $Options.Count - 1 } }
+                'DownArrow' { if ($selected -lt $Options.Count - 1) { $selected++ } else { $selected = 0 } }
+                'Enter'     { return $selected }
+                'Escape'    { return ($Options.Count - 1) }   # Esc = last option (Exit)
+            }
+        }
+    }
+    finally {
+        try { [Console]::CursorVisible = $true } catch { }
     }
 }
+
+# ================= Main program =================
+
+$menu = [ordered]@{
+    'System Information'     = 'Computer name, Windows version, BIOS and uptime'
+    'Hardware & Performance' = 'Processor, memory (RAM) , graphics card , storage info'
+    'Network & Connectivity' = 'Network adapters, IP settings, DNS and internet access'
+    'Windows Events'         = 'Recent errors and critical events from Windows logs'
+    'Exit'                   = 'Close ShellOps'
+}
+$options = @($menu.Keys)
+
+while ($true) {
+    $choice = Show-Menu -Title 'What would you like to check?' -Options $options -Descriptions @($menu.Values)
+    $name   = $options[$choice]
+
+    if ($name -eq 'Exit') { break }
+
+    Clear-Host
+    Write-Banner
+    Write-SectionHeader $name
+
+    try {
+        switch ($name) {
+            'System Information' { Get-SystemInfo | Format-List | Out-Host }
+            default              { Write-Host "`n  This module is not available yet.`n" -ForegroundColor DarkYellow }
+        }
+    }
+    catch {
+        Write-Host "`n  This check failed: $($_.Exception.Message)`n" -ForegroundColor Red
+    }
+
+    Read-Host 'Press Enter to return to the menu'
+}
+
+Clear-Host
+Write-Host 'Goodbye!' -ForegroundColor Cyan
